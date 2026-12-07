@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Core Ultra 9 Workload Router Simulator</title>
+<style>
+:root{--bg:#f6f7f9;--panel:#fff;--ink:#1b1f24;--mut:#5d6773;--line:#dfe3e8;--cpu:#2a6fdb;--gpu:#1a9e6b;--npu:#d9822b;--bad:#c0392b;--ok:#1a9e6b;--hi:#eef4ff}
+@media (prefers-color-scheme:dark){:root{--bg:#14171b;--panel:#1c2026;--ink:#e8ebef;--mut:#9aa5b1;--line:#2c333b;--cpu:#6aa3ff;--gpu:#3ccf94;--npu:#f0a35a;--bad:#ff7a6b;--ok:#3ccf94;--hi:#1f2a3d}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:0 0 4px}
+h2{font-size:15px;margin:0 0 8px}
+.mut{color:var(--mut)}
+.note{font-size:12.5px;color:var(--mut);border-left:3px solid var(--line);padding:4px 10px;margin:8px 0 14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
+.grid{display:grid;gap:10px 14px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
+label{display:block;font-size:12px;color:var(--mut);margin-bottom:2px}
+select,input[type=number]{width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
+input[type=range]{width:100%}
+.chk{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--ink)}
+.tabs{display:flex;gap:6px;margin-bottom:12px}
+.tabs button{padding:7px 14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;cursor:pointer;font:inherit}
+.tabs button.on{background:var(--ink);color:var(--bg)}
+button.act{padding:7px 14px;border:1px solid var(--line);background:var(--ink);color:var(--bg);border-radius:8px;cursor:pointer;font:inherit}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--mut);font-weight:600;font-size:12px}
+tr.win td{background:var(--hi);font-weight:600}
+.tw{overflow-x:auto}
+.tag{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11.5px;border:1px solid var(--line)}
+.cpu{color:var(--cpu)}.gpu{color:var(--gpu)}.npu{color:var(--npu)}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+.verdict{font-size:16px;font-weight:600;margin:2px 0 6px}
+canvas{width:100%;display:block}
+.bar{height:18px;border-radius:3px;display:inline-block;vertical-align:middle}
+.row{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:12.5px}
+.row .lab{width:150px;flex:none;color:var(--mut)}
+.row .track{flex:1;background:var(--bg);border-radius:3px;position:relative;height:18px;border:1px solid var(--line)}
+.row .track span{position:absolute;top:0;height:100%;border-radius:2px}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+.two{display:grid;gap:12px;grid-template-columns:1fr}
+@media(min-width:900px){.two{grid-template-columns:1fr 1fr}}
+.hide{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>CPU+GPU+NPU Simulator | by Prof. Rahul M. Samant</h1>
+<div class="mut">Roofline cost model + OpenVINO-style device-selection policies (AUTO, HETERO, MULTI).</div>
+<div class="note">Modelling note: a Core Ultra SoC does not autonomously migrate a running workload between CPU, iGPU and NPU. Placement across engines is chosen by the software stack (e.g., OpenVINO AUTO/HETERO/MULTI, Windows ML/DirectML) from device capability and a performance hint. Inside the CPU, the OS scheduler places threads on P/E/LP-E cores using Intel Thread Director telemetry. Peak-TOPS, bandwidth and power figures below are approximate nominal values and illustrative efficiencies; edit <code>SOCS</code> and <code>DEV</code> in the source to calibrate against measurements.</div>
+
+<div class="panel">
+ <h2>Platform and policy</h2>
+ <div class="grid">
+  <div><label>SoC</label><select id="soc"></select></div>
+  <div><label>Model precision</label><select id="prec"><option value="fp32">FP32</option><option value="fp16">FP16</option><option value="int8" selected>INT8</option><option value="int4">INT4 (weight-only)</option></select></div>
+  <div><label>Power mode</label><select id="pm"><option value="ac">AC / best performance</option><option value="bat">On battery</option><option value="saver">Battery saver</option></select></div>
+  <div><label>Selection policy</label><select id="policy">
+   <option value="latency">Latency hint (min latency)</option>
+   <option value="thru">Throughput hint (max items/s)</option>
+   <option value="energy">Energy-first (min mJ, meet deadline)</option>
+   <option value="edp">Balanced (min energy x delay)</option>
+   <option value="prio">Static priority list (AUTO:dev1,dev2,..)</option>
+   <option value="multi">Cumulative throughput (MULTI split)</option></select></div>
+  <div id="prioBox" class="hide"><label>Device priority</label><select id="prio"><option>npu,gpu,cpu</option><option>gpu,npu,cpu</option><option>gpu,cpu,npu</option><option>cpu,gpu,npu</option></select></div>
+  <div><label>CPU background load: <span id="vcpu">0</span>%</label><input id="bcpu" type="range" min="0" max="90" value="0"></div>
+  <div><label>iGPU background load: <span id="vgpu">0</span>%</label><input id="bgpu" type="range" min="0" max="90" value="0"></div>
+  <div><label>NPU background load: <span id="vnpu">0</span>%</label><input id="bnpu" type="range" min="0" max="90" value="0"></div>
+  <div class="chk"><input id="stat" type="checkbox"><label style="margin:0;color:inherit" for="stat">Reshape model to static shapes</label></div>
+  <div class="chk"><input id="cache" type="checkbox" checked><label style="margin:0;color:inherit" for="cache">Compiled-model cache enabled</label></div>
+ </div>
+</div>
+
+<div class="tabs"><button id="t1" class="on">Single-workload analyzer</button><button id="t2">Mixed-stream scheduler</button></div>
+
+<div id="p1">
+ <div class="panel">
+  <div class="grid">
+   <div><label>Workload</label><select id="wl"></select></div>
+   <div><label>Parameters (billions)</label><input id="params" type="number" step="any" min="0" value="3"></div>
+   <div><label>Batch / concurrent items</label><input id="batch" type="number" min="1" max="64" value="1"></div>
+  </div>
+ </div>
+ <div class="two">
+  <div class="panel"><h2>1. Workload characterization</h2><div id="s1"></div></div>
+  <div class="panel"><h2>2. Capability filter</h2><div id="s2"></div></div>
+ </div>
+ <div class="panel"><h2>3. Cost model</h2><div class="tw" id="s3"></div></div>
+ <div class="panel"><h2>4. Routing decision</h2><div id="s4"></div></div>
+ <div class="two">
+  <div class="panel"><h2>5. Roofline (attainable GOP/s vs. arithmetic intensity)</h2><canvas id="roof" height="300"></canvas><div class="mut" style="font-size:12px">Vertical line: workload intensity (ops/byte). Rings mark the selected engine(s).</div></div>
+  <div class="panel"><h2>6. Start-up behaviour (AUTO: CPU serves while accelerator compiles)</h2><div id="s6"></div><h2 style="margin-top:14px">7. CPU-side placement</h2><div id="s7"></div></div>
+ </div>
+</div>
+
+<div id="p2" class="hide">
+ <div class="panel">
+  <div class="grid">
+   <div><label>Arrival rate: <span id="vrate">40</span> tasks/s</label><input id="rate" type="range" min="5" max="300" value="40"></div>
+   <div><label>Duration: <span id="vdur">3</span> s</label><input id="dur" type="range" min="1" max="8" value="3"></div>
+   <div><label>Random seed</label><input id="seed" type="number" value="7"></div>
+   <div style="align-self:end"><button class="act" id="run">Run simulation</button></div>
+  </div>
+  <div id="mix" class="grid" style="margin-top:10px"></div>
+  <div class="note" style="margin-bottom:0">Each task is routed on arrival using the selected policy, with per-engine FIFO queues so that waiting time enters the decision (load-aware extension of AUTO). Throughput and MULTI policies are treated as min-completion-time here. Task parameters use each preset's default size at batch 1.</div>
+ </div>
+ <div class="panel"><h2>Execution timeline</h2><canvas id="gantt" height="170"></canvas></div>
+ <div class="two">
+  <div class="panel"><h2>Outcome vs. CPU-only baseline</h2><div class="tw" id="r1"></div></div>
+  <div class="panel"><h2>Routing matrix (tasks)</h2><div class="tw" id="r2"></div></div>
+ </div>
+</div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const DEVN={cpu:'CPU',gpu:'iGPU',npu:'NPU'};
+const DEVS=['cpu','gpu','npu'];
+
+/* Approximate nominal peak (dense TOPS), DRAM bandwidth (GB/s) and typical active power (W). Editable. */
+const SOCS={
+ '185H':{name:'Core Ultra 9 185H (Meteor Lake)',bw:90,cores:'6P + 8E + 2LP-E',
+  peak:{cpu:{fp32:1.2,fp16:1.2,int8:5},gpu:{fp32:4.6,fp16:9,int8:18},npu:{fp16:5.5,int8:11}},pw:{cpu:35,gpu:22,npu:3.5}},
+ '285K':{name:'Core Ultra 9 285K (Arrow Lake-S)',bw:102,cores:'8P + 16E',
+  peak:{cpu:{fp32:2.6,fp16:2.6,int8:15},gpu:{fp32:2,fp16:4,int8:8},npu:{fp16:6.5,int8:13}},pw:{cpu:90,gpu:12,npu:3}},
+ '288V':{name:'Core Ultra 9 288V (Lunar Lake)',bw:136,cores:'4P + 4LP-E',
+  peak:{cpu:{fp32:0.85,fp16:0.85,int8:5},gpu:{fp32:4.1,fp16:33.5,int8:67},npu:{fp16:24,int8:48}},pw:{cpu:15,gpu:12,npu:2.5}}
+};
+/* Per-engine achievable fractions, dispatch overhead (ms), compile time = a + b*paramsB (s). Illustrative. */
+const DEV={
+ cpu:{eff:.5,bwf:.75,ovh:.05,compile:[.3,.5]},
+ gpu:{eff:.55,bwf:.8,ovh:.4,compile:[2,1.5]},
+ npu:{eff:.6,bwf:.55,ovh:.8,compile:[4,3]}
+};
+const PREC={fp32:{b:4,c:'fp32'},fp16:{b:2,c:'fp16'},int8:{b:1,c:'int8'},int4:{b:.5,c:'int8'}};
+const POWER={ac:1,bat:.8,saver:.55};
+/* p: params (B); ops(p): GOP per item; act: GB activation/KV traffic per item; dyn: dynamic shapes; cov: fraction of ops supported on NPU; dl: deadline ms */
+const WL={
+ decode:{n:'LLM decode, 1 token (memory-bound)',p:3,ops:p=>2*p,act:.05,dyn:true,cov:.9,dl:50,accel:true,vec:'matvec'},
+ prefill:{n:'LLM prefill, 512-token prompt (compute-bound)',p:3,ops:p=>2*p*512,act:.1,dyn:true,cov:.9,dl:2000,accel:true,vec:'matmul'},
+ cnn:{n:'CNN classification (ResNet-50)',p:.0256,ops:()=>8.2,act:.03,dyn:false,cov:1,dl:20,accel:true,vec:'conv'},
+ yolo:{n:'Object detection at 30 fps (YOLOv8m)',p:.0259,ops:()=>79,act:.12,dyn:false,cov:.95,dl:33.3,accel:true,vec:'conv'},
+ seg:{n:'Always-on segmentation / noise suppression',p:.003,ops:()=>.5,act:.01,dyn:false,cov:1,dl:16.7,accel:true,vec:'conv'},
+ sd:{n:'Diffusion UNet step (SD 1.5, 512x512)',p:.86,ops:()=>800,act:.5,dyn:false,cov:.9,dl:1000,accel:true,vec:'conv'},
+ asr:{n:'Speech recognition, 30 s window (Whisper-small enc.)',p:.088,ops:()=>260,act:.2,dyn:false,cov:.85,dl:1000,accel:true,vec:'matmul'},
+ scalar:{n:'Scalar / branchy code (tokenizer, NMS, parsing)',p:0,ops:()=>.2,act:.005,dyn:false,cov:0,dl:5,accel:false,vec:'scalar'}
+};
+
+const f=x=>!isFinite(x)?'n/a':x>=100?x.toFixed(0):x>=10?x.toFixed(1):x>=1?x.toFixed(2):x.toFixed(3);
+const col=n=>getComputedStyle(document.documentElement).getPropertyValue('--'+n).trim();
+
+function cfg(){return{soc:$('soc').value,prec:$('prec').value,pm:$('pm').value,policy:$('policy').value,
+ prio:$('prio').value.split(','),stat:$('stat').checked,cache:$('cache').checked,
+ busy:{cpu:+$('bcpu').value/100,gpu:+$('bgpu').value/100,npu:+$('bnpu').value/100},
+ wl:$('wl').value,params:+$('params').value||0,batch:Math.max(1,+$('batch').value||1)};}
+
+function evalDev(d,w,c,busy){
+ const soc=SOCS[c.soc],D=DEV[d],pr=PREC[c.prec],s=POWER[c.pm];
+ const r={d,ok:true,why:[],label:DEVN[d]};
+ const peak=soc.peak[d][pr.c];
+ if(!w.accel&&d!=='cpu'){r.ok=false;r.why.push('not offloadable: control-flow / scalar dominated');}
+ if(peak===undefined){r.ok=false;r.why.push(c.prec.toUpperCase()+' compute not supported on '+DEVN[d]);}
+ if(d==='npu'&&w.accel&&w.cov<0.5){r.ok=false;r.why.push('operator coverage '+Math.round(w.cov*100)+'% < 50%: fallback cost dominates');}
+ if(peak!==undefined){
+  let eff=D.eff;
+  if(!w.accel&&d==='cpu')eff=.08;
+  if(d==='npu'&&w.dyn&&!c.stat){eff*=.5;r.why.push('dynamic shapes without static reshape: NPU efficiency x0.5');}
+  const oth=DEVS.filter(k=>k!==d).map(k=>busy[k]);
+  const bwShare=1-0.4*Math.max(...oth);
+  const gop=w.ops(c.params)*c.batch, gb=Math.max(1e-6,c.params*pr.b+w.act*c.batch);
+  r.rate=peak*eff*s*(1-busy[d]); r.bw=soc.bw*D.bwf*bwShare;
+  r.tc=gop/r.rate; r.tm=gb/r.bw*1000; r.bound=r.tc>=r.tm?'compute':'memory';
+  r.t=Math.max(r.tc,r.tm)+D.ovh; r.t0=r.t;
+  r.gop=gop;r.gb=gb;r.ai=gop/gb;
+  r.pw=soc.pw[d]*s*s; r.e=r.pw*r.t/c.batch; r.thr=c.batch/r.t*1000;
+  r.meets=r.t<=w.dl;
+  r.compile=(D.compile[0]+D.compile[1]*c.params)*((c.cache&&d!=='cpu')?0.15:1);
+ }
+ return r;
+}
+
+function evalAll(w,c,busy){
+ const R={};DEVS.forEach(d=>R[d]=evalDev(d,w,c,busy));
+ const n=R.npu,u=R.cpu;
+ if(n.ok&&w.cov<1){
+  const tn=w.cov*n.t0,tc=(1-w.cov)*u.t0,sync=.2+(1-w.cov)*3;
+  n.t=tn+tc+sync; n.e=(n.pw*tn+u.pw*tc)/c.batch; n.thr=c.batch/n.t*1000; n.meets=n.t<=w.dl;
+  n.label='NPU+CPU (HETERO, '+Math.round(w.cov*100)+'% ops on NPU)';
+  n.why.push('partial operator coverage: '+Math.round((1-w.cov)*100)+'% of ops fall back to CPU (+'+f(sync)+' ms sync)');
+ }
+ return R;
+}
+
+function pick(R,c,w){
+ const el=DEVS.map(d=>R[d]).filter(r=>r.ok);
+ if(!el.length)return{devs:[],why:'No eligible engine.'};
+ const min=(a,k)=>a.reduce((x,y)=>y[k]<x[k]?y:x);
+ const max=(a,k)=>a.reduce((x,y)=>y[k]>x[k]?y:x);
+ let r,why;
+ switch(c.policy){
+  case 'latency': r=min(el,'t');why='Minimum predicted latency among eligible engines ('+f(r.t)+' ms).';break;
+  case 'thru': r=max(el,'thr');why='Maximum predicted throughput ('+f(r.thr)+' items/s).';break;
+  case 'energy':{const m=el.filter(x=>x.meets);
+   if(m.length){r=min(m,'e');why='Lowest energy per item ('+f(r.e)+' mJ) among engines meeting the '+f(w.dl)+' ms deadline.';}
+   else{r=min(el,'t');why='No engine meets the '+f(w.dl)+' ms deadline; falling back to minimum latency.';}break;}
+  case 'edp': r=el.reduce((x,y)=>y.e*y.t<x.e*x.t?y:x);why='Minimum energy x delay product ('+f(r.e*r.t)+' mJ·ms).';break;
+  case 'prio':{for(const d of c.prio){if(R[d].ok){r=R[d];break;}}
+   why='First engine in the priority list ('+c.prio.join(' > ')+') that supports the model; cost is not compared.';break;}
+  case 'multi':{
+   const tot=el.reduce((a,x)=>a+x.thr,0);
+   const devs=el.map(x=>({d:x.d,share:x.thr/tot}));
+   return{devs,agg:tot,why:'Work split proportionally to per-engine throughput; aggregate '+f(tot)+' items/s. Shared DRAM bandwidth is not re-modelled, so this is an upper bound.'};}
+ }
+ return{devs:[{d:r.d,share:1}],why};
+}
+
+/* ---------- Analyzer rendering ---------- */
+function renderAnalyzer(){
+ const c=cfg(),w=WL[c.wl],soc=SOCS[c.soc],R=evalAll(w,c,c.busy),dec=pick(R,c,w);
+ const win=new Set(dec.devs.map(x=>x.d));
+ const any=DEVS.map(d=>R[d]).find(r=>r.gop!==undefined)||{};
+ const ridge=DEVS.filter(d=>R[d].rate).map(d=>'<span class="'+d+'">'+DEVN[d]+'</span> '+f(R[d].rate*1000/R[d].bw)+' ops/B').join(' · ');
+ $('s1').innerHTML='<div>Compute: <b>'+f(any.gop)+' GOP</b> per inference · Data moved: <b>'+f(any.gb)+' GB</b> · Intensity: <b>'+f(any.ai)+' ops/byte</b></div>'
+  +'<div class="mut" style="margin-top:6px">Ridge points (intensity at which an engine becomes compute-bound): '+ridge+'.</div>'
+  +'<div class="mut" style="margin-top:6px">Kernel class: '+w.vec+' · dynamic shapes: '+(w.dyn?'yes':'no')+' · NPU operator coverage: '+Math.round(w.cov*100)+'% · deadline: '+f(w.dl)+' ms · SoC: '+soc.name+' ('+soc.cores+', '+soc.bw+' GB/s nominal DRAM).</div>';
+ $('s2').innerHTML=DEVS.map(d=>{const r=R[d];
+  return '<div style="margin-bottom:6px"><span class="'+d+'"><b>'+DEVN[d]+'</b></span> '+(r.ok?'<span class="ok">eligible</span>':'<span class="bad">excluded</span>')
+   +(r.why.length?'<div class="mut" style="font-size:12.5px">'+r.why.join('<br>')+'</div>':'')+'</div>';}).join('');
+ let h='<table><tr><th>Engine</th><th>t_compute (ms)</th><th>t_memory (ms)</th><th>Bound</th><th>Latency (ms)</th><th>Items/s</th><th>mJ/item</th><th>Deadline</th></tr>';
+ DEVS.forEach(d=>{const r=R[d];
+  if(r.t===undefined){h+='<tr><td class="'+d+'">'+DEVN[d]+'</td><td colspan="7" class="mut" style="text-align:left">unsupported</td></tr>';return;}
+  h+='<tr class="'+(win.has(d)?'win':'')+'" style="'+(r.ok?'':'opacity:.5')+'"><td class="'+d+'">'+r.label+'</td><td>'+f(r.tc)+'</td><td>'+f(r.tm)+'</td><td>'+r.bound+'</td><td>'+f(r.t)+'</td><td>'+f(r.thr)+'</td><td>'+f(r.e)+'</td><td class="'+(r.meets?'ok':'bad')+'">'+(r.meets?'met':'missed')+'</td></tr>';});
+ $('s3').innerHTML=h+'</table><div class="mut" style="font-size:12px;margin-top:6px">latency = max(t_compute, t_memory) + dispatch overhead; t_compute = GOP / (peak TOPS x efficiency x power-mode scale x idle fraction); t_memory = GB / (DRAM BW x engine fraction x contention). Energy = P_engine x latency / batch, with P scaled by (power-mode scale)².</div>';
+ let verdict=dec.devs.length?dec.devs.map(x=>'<span class="'+x.d+'">'+R[x.d].label+(dec.devs.length>1?' ('+Math.round(x.share*100)+'%)':'')+'</span>').join(' + '):'none';
+ $('s4').innerHTML='<div class="verdict">&rarr; '+verdict+'</div><div>'+dec.why+'</div>'+
+  (c.policy!=='multi'&&dec.devs.length?'':'');
+ drawRoof(R,w,win);
+ renderStartup(R,dec,c);
+ renderCPU(R,dec,c,w);
+}
+
+function renderStartup(R,dec,c){
+ const acc=dec.devs.map(x=>x.d).filter(d=>d!=='cpu');
+ if(!acc.length){$('s6').innerHTML='<div class="mut">Selected engine is the CPU: no accelerator compilation stage; first inference after ~'+f(R.cpu.compile)+' s.</div>';return;}
+ const tmax=Math.max(...acc.map(d=>R[d].compile),R.cpu.compile)*1.15;
+ let h='';
+ const cpuT=R.cpu.t||1;
+ acc.forEach(d=>{const r=R[d];const served=Math.max(0,Math.floor((r.compile-R.cpu.compile)*1000/cpuT));
+  h+='<div class="row"><div class="lab">'+DEVN[d]+' compile'+(c.cache?' (cache hit)':' (cold)')+'</div><div class="track"><span style="left:0;width:'+(r.compile/tmax*100)+'%;background:var(--'+d+');opacity:.8"></span></div><div style="width:56px;text-align:right">'+f(r.compile)+' s</div></div>'
+  +'<div class="row"><div class="lab">CPU serves meanwhile</div><div class="track"><span style="left:'+(R.cpu.compile/tmax*100)+'%;width:'+((r.compile-R.cpu.compile)/tmax*100)+'%;background:var(--cpu);opacity:.55"></span></div><div style="width:56px;text-align:right">~'+served+' inf.</div></div>';});
+ $('s6').innerHTML=h+'<div class="mut" style="font-size:12.5px">With AUTO, the first requests run on the CPU while the GPU/NPU blob is compiled; execution then hot-swaps to the accelerator. The compiled-model cache shortens this stage (modelled as x0.15).</div>';
+}
+
+function renderCPU(R,dec,c,w){
+ const usesCPU=dec.devs.some(x=>x.d==='cpu')||!w.accel||(R.npu.ok&&w.cov<1&&dec.devs.some(x=>x.d==='npu'));
+ const cls=!w.accel?'non-vectorized (scalar integer / branchy)':(c.prec==='int8'||c.prec==='int4')?'integer vector, VNNI-style dot-product':'floating-point vector (AVX2)';
+ let island;
+ if(c.pm==='saver'||c.policy==='energy')island='low-power cores (E / LP-E) preferred when utilization is low and no latency pressure';
+ else if(c.policy==='latency'||c.pm==='ac')island='P-cores preferred for latency-critical, high-IPC threads';
+ else island='mixed P/E placement depending on utilization and thread class';
+ $('s7').innerHTML=usesCPU?'<div>CPU-resident work is classified as <b>'+cls+'</b>. Thread Director exposes this classification and per-core efficiency hints to the OS scheduler, which then favours: '+island+'.</div><div class="mut" style="font-size:12.5px;margin-top:4px">Illustrative: actual core choice is made by the OS scheduler, not by the router above.</div>'
+  :'<div class="mut">No CPU-resident compute in this decision (host thread only issues work and handles I/O).</div>';
+}
+
+function drawRoof(R,w,win){
+ const cv=$('roof'),dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=300;
+ if(!W)return;
+ cv.width=W*dpr;cv.height=H*dpr;const g=cv.getContext('2d');g.scale(dpr,dpr);g.clearRect(0,0,W,H);
+ const L=52,B=34,T=10,Rr=12,pw=W-L-Rr,ph=H-T-B;
+ const x0=-0.5,x1=4,y0=1,y1=5;
+ const X=v=>L+(Math.log10(Math.max(v,1e-3))-x0)/(x1-x0)*pw;
+ const Y=v=>T+ph-(Math.log10(Math.max(v,10))-y0)/(y1-y0)*ph;
+ const ink=col('mut'),line=col('line');
+ g.font='11px system-ui';g.fillStyle=ink;g.strokeStyle=line;g.lineWidth=1;
+ for(let e=Math.ceil(x0);e<=x1;e++){const x=X(Math.pow(10,e));g.beginPath();g.moveTo(x,T);g.lineTo(x,T+ph);g.stroke();g.fillText('1e'+e,x-8,H-18);}
+ for(let e=y0;e<=y1;e++){const y=Y(Math.pow(10,e));g.beginPath();g.moveTo(L,y);g.lineTo(L+pw,y);g.stroke();g.fillText('1e'+e,6,y+4);}
+ g.fillText('arithmetic intensity (ops/byte)',L+pw/2-80,H-4);
+ g.save();g.translate(12,T+ph/2+40);g.rotate(-Math.PI/2);g.fillText('GOP/s',0,0);g.restore();
+ const ai=(DEVS.map(d=>R[d]).find(r=>r.ai)||{}).ai||1;
+ DEVS.forEach(d=>{const r=R[d];if(!r.rate||!r.ok)return;
+  g.strokeStyle=col(d);g.lineWidth=2;g.beginPath();
+  for(let i=0;i<=80;i++){const a=Math.pow(10,x0+(x1-x0)*i/80);const v=Math.min(r.rate*1000,r.bw*a);i?g.lineTo(X(a),Y(v)):g.moveTo(X(a),Y(v));}
+  g.stroke();});
+ g.setLineDash([5,4]);g.strokeStyle=col('mut');g.lineWidth=1;g.beginPath();g.moveTo(X(ai),T);g.lineTo(X(ai),T+ph);g.stroke();g.setLineDash([]);
+ DEVS.forEach(d=>{const r=R[d];if(!r.rate||!r.ok)return;
+  const v=Math.min(r.rate*1000,r.bw*ai);g.fillStyle=col(d);g.beginPath();g.arc(X(ai),Y(v),4,0,7);g.fill();
+  if(win.has(d)){g.strokeStyle=col(d);g.lineWidth=2;g.beginPath();g.arc(X(ai),Y(v),9,0,7);g.stroke();}});
+ let lx=L+8;DEVS.forEach(d=>{g.fillStyle=col(d);g.fillRect(lx,T+4,10,10);g.fillStyle=col('mut');g.fillText(DEVN[d],lx+14,T+13);lx+=60;});
+}
+
+/* ---------- Stream scheduler ---------- */
+function rng32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;}}
+
+function simulate(c,mixKeys,rate,dur,seed,force){
+ const rnd=rng32(seed),tasks=[];let t=0;
+ while(true){t+=-Math.log(1-rnd())/rate*1000;if(t>dur)break;tasks.push({at:t,k:mixKeys[Math.floor(rnd()*mixKeys.length)]});}
+ const free={cpu:0,gpu:0,npu:0},z={cpu:0,gpu:0,npu:0},out=[];
+ for(const k of tasks){
+  const w=WL[k.k],cc={...c,params:w.p,batch:1,wl:k.k},R=evalAll(w,cc,z);
+  const el=DEVS.map(d=>R[d]).filter(r=>r.ok);
+  el.forEach(r=>{r.start=Math.max(k.at,free[r.d]);r.fin=r.start+r.t;r.lat=r.fin-k.at;});
+  let ch;
+  if(force){ch=R[force];ch.start=Math.max(k.at,free[force]);ch.fin=ch.start+ch.t;ch.lat=ch.fin-k.at;}
+  else if(c.policy==='prio'){ch=c.prio.map(d=>R[d]).find(r=>r.ok);}
+  else if(c.policy==='energy'){const m=el.filter(r=>r.lat<=w.dl);ch=(m.length?m:el).reduce((a,b)=>(m.length?b.e<a.e:b.lat<a.lat)?b:a);}
+  else if(c.policy==='edp'){ch=el.reduce((a,b)=>b.e*b.lat<a.e*a.lat?b:a);}
+  else ch=el.reduce((a,b)=>b.lat<a.lat?b:a);
+  free[ch.d]=ch.fin;
+  out.push({k:k.k,d:ch.d,at:k.at,start:ch.start,fin:ch.fin,lat:ch.lat,e:ch.e,miss:ch.lat>w.dl});
+ }
+ return out;
+}
+function summarize(o,dur){
+ const lat=o.map(x=>x.lat).sort((a,b)=>a-b),n=o.length||1;
+ const st={n:o.length,mean:lat.reduce((a,b)=>a+b,0)/n,p95:lat[Math.floor(.95*(lat.length-1))]||0,miss:o.filter(x=>x.miss).length/n*100,E:o.reduce((a,x)=>a+x.e,0)/1000};
+ st.busy={cpu:0,gpu:0,npu:0};st.cnt={cpu:0,gpu:0,npu:0};st.eng={cpu:0,gpu:0,npu:0};
+ o.forEach(x=>{st.busy[x.d]+=x.fin-x.start;st.cnt[x.d]++;st.eng[x.d]+=x.e/1000;});
+ DEVS.forEach(d=>st.busy[d]=Math.min(100,st.busy[d]/dur*100));
+ return st;
+}
+function runStream(){
+ const c=cfg();const keys=[...document.querySelectorAll('#mix input:checked')].map(e=>e.value);
+ if(!keys.length){$('r1').innerHTML='<div class="mut">Select at least one workload.</div>';return;}
+ const rate=+$('rate').value,dur=+$('dur').value*1000,seed=+$('seed').value||1;
+ const a=simulate(c,keys,rate,dur,seed,null),b=simulate(c,keys,rate,dur,seed,'cpu');
+ const A=summarize(a,dur),Bs=summarize(b,dur);
+ const row=(n,x,y,u)=>'<tr><td>'+n+'</td><td>'+x+'</td><td>'+y+'</td></tr>';
+ let h='<table><tr><th>Metric</th><th>Routed ('+$('policy').selectedOptions[0].text.split(' (')[0]+')</th><th>CPU-only</th></tr>';
+ h+=row('Tasks',A.n,Bs.n)+row('Mean latency (ms)',f(A.mean),f(Bs.mean))+row('p95 latency (ms)',f(A.p95),f(Bs.p95))
+  +row('Deadline misses (%)',f(A.miss),f(Bs.miss))+row('Energy (J)',f(A.E),f(Bs.E))
+  +row('Energy ratio','1.00',(A.E>0?f(Bs.E/A.E):'n/a')+'x of routed');
+ DEVS.forEach(d=>h+=row('Utilization '+DEVN[d]+' (%)',f(A.busy[d]),d==='cpu'?f(Bs.busy.cpu):'-'));
+ $('r1').innerHTML=h+'</table>';
+ const m={};keys.forEach(k=>{m[k]={cpu:0,gpu:0,npu:0};});a.forEach(x=>m[x.k][x.d]++);
+ let t='<table><tr><th>Workload</th><th>CPU</th><th>iGPU</th><th>NPU</th></tr>';
+ keys.forEach(k=>t+='<tr><td>'+WL[k].n.split(' (')[0]+'</td><td>'+m[k].cpu+'</td><td>'+m[k].gpu+'</td><td>'+m[k].npu+'</td></tr>');
+ $('r2').innerHTML=t+'</table>';
+ drawGantt(a,dur);
+}
+function drawGantt(o,dur){
+ const cv=$('gantt'),dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=170;if(!W)return;
+ cv.width=W*dpr;cv.height=H*dpr;const g=cv.getContext('2d');g.scale(dpr,dpr);g.clearRect(0,0,W,H);
+ const L=44,pw=W-L-8,lane=38;g.font='11px system-ui';
+ DEVS.forEach((d,i)=>{const y=8+i*(lane+6);g.fillStyle=col('line');g.globalAlpha=.35;g.fillRect(L,y,pw,lane);g.globalAlpha=1;g.fillStyle=col(d);g.fillText(DEVN[d],6,y+lane/2+4);});
+ o.forEach(x=>{const i=DEVS.indexOf(x.d),y=8+i*(lane+6),xs=L+x.start/dur*pw,w=Math.max(1.5,(x.fin-x.start)/dur*pw);
+  g.fillStyle=col(x.d);g.globalAlpha=x.miss?1:.75;g.fillRect(xs,y,w,lane);
+  if(x.miss){g.fillStyle=col('bad');g.globalAlpha=1;g.fillRect(xs,y,w,3);}g.globalAlpha=1;});
+ g.fillStyle=col('mut');for(let s=0;s<=dur/1000;s++){g.fillText(s+' s',L+s*1000/dur*pw-8,H-4);}
+}
+
+/* ---------- init ---------- */
+Object.entries(SOCS).forEach(([k,v])=>$('soc').add(new Option(v.name,k)));
+$('soc').value='288V';
+Object.entries(WL).forEach(([k,v])=>$('wl').add(new Option(v.n,k)));
+const defMix=['decode','yolo','seg','asr','scalar'];
+$('mix').innerHTML=Object.entries(WL).map(([k,v])=>'<label class="chk" style="color:var(--ink);font-size:12.5px"><input type="checkbox" value="'+k+'"'+(defMix.includes(k)?' checked':'')+'> '+v.n.split(' (')[0]+'</label>').join('');
+function setWL(){const w=WL[$('wl').value];$('params').value=w.p;}
+function renderAll(){
+ $('prioBox').classList.toggle('hide',$('policy').value!=='prio');
+ ['cpu','gpu','npu'].forEach(d=>$('v'+d).textContent=$('b'+d).value);
+ renderAnalyzer();if(!$('p2').classList.contains('hide'))runStream();
+}
+$('wl').addEventListener('change',()=>{setWL();renderAll();});
+['soc','prec','pm','policy','prio','stat','cache','bcpu','bgpu','bnpu','params','batch'].forEach(id=>$(id).addEventListener('input',renderAll));
+$('rate').addEventListener('input',()=>{$('vrate').textContent=$('rate').value;});
+$('dur').addEventListener('input',()=>{$('vdur').textContent=$('dur').value;});
+$('run').addEventListener('click',runStream);
+$('t1').onclick=()=>{$('p1').classList.remove('hide');$('p2').classList.add('hide');$('t1').classList.add('on');$('t2').classList.remove('on');renderAll();};
+$('t2').onclick=()=>{$('p2').classList.remove('hide');$('p1').classList.add('hide');$('t2').classList.add('on');$('t1').classList.remove('on');runStream();};
+window.addEventListener('resize',renderAll);
+setWL();renderAll();
+</script>
+</body>
+</html>
